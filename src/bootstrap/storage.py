@@ -121,7 +121,7 @@ def setup_storage(storage: dict, yes: bool = False) -> None:
 
     # 4. Install Void Linux Base System
     click.echo("Installing Void Linux base system...")
-    repo = "https://voidlinux.org"
+    repo = "https://repo-default.voidlinux.org/current"
     keys_dir = target / "var/db/xbps/keys"
     keys_dir.mkdir(parents=True, exist_ok=True)
     for key in Path("/var/db/xbps/keys").glob("*.plist"):
