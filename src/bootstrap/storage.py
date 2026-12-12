@@ -51,7 +51,6 @@ def setup_storage(storage: dict, yes: bool = False) -> None:
 from collections.abc import Sequence
 from pathlib import Path
 import shutil
-import subprocess
 
 import click
 from plumbum import cmd
@@ -102,7 +101,7 @@ def setup_storage(storage: dict, yes: bool = False) -> None:
     cmd.umount(str(target))
 
     # 3. Mount Subvolumes & Boot
-    click.echo("Mounting subvolumes and boot partition...")
+    click.echo("Mounting subvolumes and boot...")
     btrfs_opts = "rw,noatime,compress=zstd,space_cache=v2"
     cmd.mount("-o", f"{btrfs_opts},subvol=@root", str(root_part), str(target))
     create_mountpoints(target, ["boot", "home", "projects", ".snapshots"])
@@ -119,74 +118,73 @@ def setup_storage(storage: dict, yes: bool = False) -> None:
     )
     cmd.mount(str(boot_part), str(target / "boot"))
 
-    # 4. Install Void Linux Base System
-    click.echo("Installing Void Linux base system...")
+    # 4. Install Void Linux Base System (glibc; append /musl if on musl)
+    click.echo("Installing Void Linux...")
     repo = "https://repo-default.voidlinux.org/current"
+
     keys_dir = target / "var/db/xbps/keys"
     keys_dir.mkdir(parents=True, exist_ok=True)
     for key in Path("/var/db/xbps/keys").glob("*.plist"):
         shutil.copy(key, keys_dir)
 
-    subprocess.run(
-        [
-            "xbps-install",
-            "-S",
-            "-y",
-            "-R",
-            repo,
-            "-r",
-            str(target),
-            "base-system",
-            "btrfs-progs",
-            "grub",
-        ],
-        check=True,
+    cmd.xbps_install(
+        "-S",
+        "-y",
+        "--force",
+        "-R",
+        repo,
+        "-r",
+        str(target),
+        "base-system",
+        "btrfs-progs",
+        "syslinux",
     )
 
     # 5. Generate /etc/fstab
-    click.echo("Generating /etc/fstab...")
     root_uuid = cmd.blkid("-s", "UUID", "-o", "value", str(root_part)).strip()
     boot_uuid = cmd.blkid("-s", "UUID", "-o", "value", str(boot_part)).strip()
 
-    fstab = f"""UUID={root_uuid} / btrfs {btrfs_opts},subvol=@root 0 1
-UUID={root_uuid} /home btrfs {btrfs_opts},subvol=@home 0 2
-UUID={root_uuid} /projects btrfs {btrfs_opts},subvol=@projects 0 2
-UUID={root_uuid} /.snapshots btrfs {btrfs_opts},subvol=@snapshots 0 2
-UUID={boot_uuid} /boot vfat defaults 0 2
-tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0
-"""
-    (target / "etc/fstab").write_text(fstab)
-
-    # 6. Chroot Setup & Bootloader Installation
-    click.echo("Installing GRUB and configuring system...")
-    for vfs in ["dev", "proc", "sys"]:
-        (target / vfs).mkdir(exist_ok=True)
-        cmd.mount("--rbind", f"/{vfs}", str(target / vfs))
-
-    subprocess.run(
-        ["chroot", str(target), "/bin/sh", "-c", "echo 'root:void' | chpasswd"],
-        check=True,
-    )
-    subprocess.run(
-        ["chroot", str(target), "/bin/sh", "-c", "echo 'void-box' > /etc/hostname"],
-        check=True,
-    )
-    subprocess.run(
-        [
-            "chroot",
-            str(target),
-            "/bin/sh",
-            "-c",
-            f"grub-install --target=i386-pc {disk}",
-        ],
-        check=True,
-    )
-    subprocess.run(
-        ["chroot", str(target), "/bin/sh", "-c", "xbps-reconfigure -fa"], check=True
+    (target / "etc/fstab").write_text(
+        f"UUID={root_uuid} / btrfs {btrfs_opts},subvol=@root 0 1\n"
+        f"UUID={root_uuid} /home btrfs {btrfs_opts},subvol=@home 0 2\n"
+        f"UUID={root_uuid} /projects btrfs {btrfs_opts},subvol=@projects 0 2\n"
+        f"UUID={root_uuid} /.snapshots btrfs {btrfs_opts},subvol=@snapshots 0 2\n"
+        f"UUID={boot_uuid} /boot vfat defaults 0 2\n"
+        f"tmpfs /tmp tmpfs defaults,nosuid,nodev 0 0\n"
     )
 
-    for vfs in ["sys", "proc", "dev"]:
-        subprocess.run(["umount", "-R", str(target / vfs)], check=False)
-    subprocess.run(["umount", "-R", str(target)], check=False)
+    # 6. Install extlinux Bootloader (No GRUB, no chroot)
+    click.echo("Installing extlinux...")
+    extlinux_dir = target / "boot/extlinux"
+    extlinux_dir.mkdir(parents=True, exist_ok=True)
+    cmd.extlinux("--install", str(extlinux_dir))
+    cmd.dd(
+        f"if={target}/usr/lib/syslinux/mbr.bin",
+        f"of={disk}",
+        "bs=440",
+        "count=1",
+        "conv=notrunc",
+    )
 
-    click.echo("Bootstrap complete! Reboot into your new system (root / void).")
+    # 7. Configure System & Generate Initramfs
+    (target / "etc/hostname").write_text("void-box\n")
+    chroot = cmd.chroot[str(target)]
+    (chroot["/bin/sh", "-c", "echo 'root:void' | chpasswd"])()
+    chroot("xbps-reconfigure", "-fa")
+
+    # Find installed kernel & initramfs versions and write extlinux.conf
+    vmlinuz = next((target / "boot").glob("vmlinuz-*")).name
+    initramfs = next((target / "boot").glob("initramfs-*")).name
+
+    (extlinux_dir / "extlinux.conf").write_text(
+        "DEFAULT void\n"
+        "PROMPT 0\n"
+        "TIMEOUT 10\n"
+        "LABEL void\n"
+        f"    LINUX /{vmlinuz}\n"
+        f"    INITRD /{initramfs}\n"
+        f"    APPEND root=UUID={root_uuid} rootflags=subvol=@root rw\n"
+    )
+
+    cmd.umount("-R", str(target))
+    click.echo("Done! Reboot into Void Linux (root / void).")
