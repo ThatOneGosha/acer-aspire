@@ -5,7 +5,7 @@ default_keys := "sops-acer-aspire/age/keys.txt"
 
 deps := \
     "age sops just uv git " + \
-    "btrfs-progs eudev util-linux"
+    "parted btrfs-progs eudev util-linux"
 
 default:
     @just --list
