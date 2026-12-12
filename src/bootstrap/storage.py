@@ -7,9 +7,9 @@ from plumbum import cmd
 
 def partition_disk(disk: Path) -> None:
     layout = """
-    label: gpt
-    name=bios, size=1MiB, type=bios
-    name=root, type=linux
+    label: dos
+    size=512MiB, type=c, bootable
+    type=linux
     """
     cmd.wipefs("-a", "-f", str(disk))
     (cmd.sfdisk["-w", "always", "-W", "always", str(disk)] << layout).run()
